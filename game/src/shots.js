@@ -1,4 +1,4 @@
-// Deterministic demo states for screenshots: ?shot=cover|diver|caught|shop
+// Deterministic demo states for screenshots: ?shot=cover|mermaid|caught|shop
 // Each state is a real moment of the game, arranged so a screenshot can be taken.
 
 import { SPECIES, fishValue, streakBonus } from './config.js';
@@ -19,6 +19,10 @@ function sampleBasket(state) {
   state.speciesLog = { perch: 2, trout: 1, chompfin: 1, carp: 1, minnow: 3 };
   state.dangerStats = { bites: 1, soaks: 0, cuts: 2, dodges: 3 };
   state.diverStats = { landed: 0, punched: 0, dodges: 0 };
+  state.chumStock = [2, 1, 1];
+  state.chumTier = 2;
+  state.chumActive = null;
+  state.wonderStats = { aliens: 0, sold: 0, freed: 0, mermaids: 0, helped: 0, gifts: 0, robbed: 0, chumThrown: 2 };
   // The four basket fish were landed back to back: streak 4, and the
   // streak bonuses (+$2, +$4) are part of the basket value. Codex matches
   // the species log (minnow was landed on an earlier day). Basket $171
@@ -37,7 +41,67 @@ export function applyShot(state, name) {
   sampleBasket(state);
   state.dayT = 0.42;
   state.timeLeft = 104;
-  if (name === 'diver' || name === 'cast') {
+  if (name === 'fight') {
+    // Mid-fight: a Starfall Arowana bolting right on its run, line singing,
+    // tension near red, wake rings behind it. It might still shake free.
+    const sp = species('arowana');
+    state.mode = 'reeling';
+    state.spotIndex = 2;
+    state.bobber = { x: 1010, y: 512 };
+    state.hooked = { species: sp, kg: 4.6, value: fishValue(sp, 4.6), surge: 0.55, surgeTimer: 2.4 };
+    state.fishDistance = 6.4;
+    state.fishStamina = 0.62;
+    state.tension = 0.84;
+    state.rodBend = 0.96;
+    state.holding = true;
+    state.fishSwim = { x: 836, y: 528, vx: 340, vy: -46, phase: 2.1, leap: 0.62 };
+    state.fishPos = { x: 836, y: 528 };
+    state.fishAngle = -0.18;
+    state.chumActive = { tier: 2, timer: 44, total: 75, x: 1010, y: 545 };
+    state.message = 'Starfall Arowana on the line!';
+    state.subMessage = 'It runs — ease off in the red or it shakes the hook!';
+    state.rings = [
+      { x: 742, y: 546, r: 26, alpha: 0.6 },
+      { x: 700, y: 552, r: 44, alpha: 0.42 },
+      { x: 652, y: 556, r: 64, alpha: 0.28 },
+      { x: 1010, y: 556, r: 92, alpha: 0.3 },
+    ];
+    state.drops = [];
+    for (let i = 0; i < 30; i++) {
+      const t = i / 29;
+      state.drops.push({
+        x: 760 + t * 150 + Math.sin(i * 12.3) * 9,
+        y: 540 - Math.sin(t * Math.PI) * (30 + ((i * 23) % 42)),
+        size: 1.6 + ((i * 7) % 10) / 3.4,
+      });
+    }
+  } else if (name === 'mermaid' || name === 'cast') {
+    // The Mermaid's deal: release her (coin flip) or she hunts all day.
+    // Golden Roe slick is active in the water, chum panel shows stock.
+    const sp = species('mermaid');
+    state.mode = 'mermaid';
+    state.spotIndex = 1;
+    state.bobber = { x: 842, y: 512 };
+    state.codex.push('mermaid');
+    state.wonderStats.mermaids = 1;
+    state.mermaidChoice = { fish: { species: sp, kg: 44, value: 0 }, timer: 0 };
+    state.chumActive = { tier: 2, timer: 52, total: 75, x: 842, y: 545 };
+    state.message = '🧜 THE MERMAID OF EMBERLIGHT!';
+    state.subMessage = 'Release her… or let her hunt for you today';
+    state.rings = [
+      { x: 566, y: 556, r: 60, alpha: 0.6 },
+      { x: 566, y: 556, r: 104, alpha: 0.36 },
+    ];
+    state.drops = [];
+    for (let i = 0; i < 24; i++) {
+      const t = i / 23;
+      state.drops.push({
+        x: 500 + t * 150 + Math.sin(i * 11.3) * 8,
+        y: 540 - Math.sin(t * Math.PI) * (26 + ((i * 23) % 38)),
+        size: 1.6 + ((i * 7) % 9) / 3.4,
+      });
+    }
+  } else if (name === 'diver') {
     // The Grumpy Diver mid-swing, angler hopping clear: two punches ducked,
     // one to go. He is in the codex now (6/11) but not in the basket —
     // you cannot sell a person.
@@ -68,8 +132,8 @@ export function applyShot(state, name) {
       });
     }
   } else if (name === 'caught') {
-    const sp = species('koi');
-    const kg = 2.65;
+    const sp = species('arowana');
+    const kg = 4.6;
     const c = { species: sp, kg, value: fishValue(sp, kg) };
     state.basket.push(c);
     state.caughtCount += 1;
@@ -85,8 +149,8 @@ export function applyShot(state, name) {
     state.lastCatch = c;
     state.mode = 'caught';
     state.bobber = { x: 430, y: 430 };
-    state.message = 'Golden Koi!';
-    state.subMessage = 'A rare catch at Emberlight Lake';
+    state.message = 'Starfall Arowana!';
+    state.subMessage = 'A five-star catch at Emberlight Lake';
   } else if (name === 'shop') {
     state.mode = 'waiting';
     state.panel = 'shop';
@@ -94,50 +158,33 @@ export function applyShot(state, name) {
     state.message = '';
     state.subMessage = '';
   } else {
-    // Cover: Old Mossback bursting out, angler sliding toward the edge,
-    // drag meter nearly full and the scissors flashing.
-    const sp = species('mossback');
-    const kg = 38.0;
-    state.mode = 'reeling';
+    // Cover: the Alien Spy on the dock, government bounty on the table,
+    // Golden Roe chum slick glowing in the water behind him.
+    const sp = species('alien');
+    state.mode = 'alien';
     state.presentation = 'cover';
-    state.timeLeft = 38;
-    state.dayT = 0.79;
-    state.spotIndex = 1;
-    state.hooked = { species: sp, kg, value: fishValue(sp, kg), surge: 0.5, surgeTimer: 2 };
-    state.fishDistance = 6.4;
-    state.fishStamina = 0.55;
-    state.tension = 0.84;
-    state.drag = 0.78;
-    state.rodBend = 1.0;
-    state.bobber = { x: 830, y: 500 };
-    state.fishPos = { x: 830, y: 500 };
-    state.message = '⚠ Old Mossback on the line!';
-    state.subMessage = 'It is dragging you in — X cuts the line!';
-    // Frozen splash where the fish broke the surface.
+    state.timeLeft = 96;
+    state.dayT = 0.47;
+    state.spotIndex = 2;
+    state.bobber = { x: 950, y: 540 };
+    state.codex.push('alien');
+    state.wonderStats.aliens = 1;
+    state.alienChoice = { fish: { species: sp, kg: 24.5, value: 428 }, timer: 0 };
+    state.chumActive = { tier: 2, timer: 58, total: 75, x: 950, y: 552 };
+    state.message = '🛸 YOU CAUGHT AN ALIEN SPY!';
+    state.subMessage = 'Sell him to the government — or let him go';
     state.rings = [
-      { x: 830, y: 512, r: 52, alpha: 0.65 },
-      { x: 830, y: 512, r: 92, alpha: 0.4 },
-      { x: 830, y: 512, r: 138, alpha: 0.22 },
+      { x: 478, y: 556, r: 52, alpha: 0.6 },
+      { x: 950, y: 556, r: 84, alpha: 0.4 },
+      { x: 950, y: 556, r: 128, alpha: 0.24 },
     ];
     state.drops = [];
-    // Two splash crowns: where the fish broke out and where the tail slaps.
-    for (const [cx, cy, count, reach] of [[792, 514, 34, 120], [918, 506, 26, 92]]) {
-      for (let i = 0; i < count; i++) {
-        const t = i / (count - 1);
-        const arc = Math.sin(t * Math.PI);
-        state.drops.push({
-          x: cx + (t - 0.5) * reach * 2 + Math.sin(i * 12.9) * 9,
-          y: cy - arc * (44 + ((i * 29) % 46)) - ((i * 17) % 16),
-          size: 1.7 + ((i * 7) % 10) / 3.2,
-        });
-      }
-    }
-    // Fine spray hanging over the leap.
-    for (let i = 0; i < 22; i++) {
+    for (let i = 0; i < 30; i++) {
+      const t = i / 29;
       state.drops.push({
-        x: 748 + ((i * 61) % 190),
-        y: 392 + ((i * 43) % 92),
-        size: 1.3 + (i % 3) * 0.7,
+        x: 414 + t * 140 + Math.sin(i * 12.9) * 8,
+        y: 536 - Math.sin(t * Math.PI) * (34 + ((i * 29) % 44)),
+        size: 1.6 + ((i * 7) % 10) / 3.4,
       });
     }
   }

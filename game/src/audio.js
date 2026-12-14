@@ -81,4 +81,9 @@ export class LakeAudio {
   grumble() { this.tone(110, 0.28, 'sawtooth', 0.10, 82); this.tone(98, 0.3, 'sawtooth', 0.10, 74, 0.2); }
   whoosh() { this.noise(0.16, 0.13, 2400); }
   punch() { this.noise(0.12, 0.22, 500); this.tone(160, 0.2, 'square', 0.16, 60); }
+  chum() { this.noise(0.4, 0.10, 500); this.tone(240, 0.2, 'sine', 0.14, 70, 0.08); }
+  alien() { [880, 1175, 880, 1568].forEach((f, i) => this.tone(f, 0.16, 'square', 0.07, null, i * 0.13)); }
+  beam() { this.tone(300, 0.7, 'sine', 0.14, 2400); }
+  mermaid() { [784, 988, 1175, 1568, 1175].forEach((f, i) => this.tone(f, 0.3, 'sine', 0.10, null, i * 0.16)); }
+  gift() { [1047, 1319, 1568].forEach((f, i) => this.tone(f, 0.24, 'triangle', 0.13, null, i * 0.1)); }
 }

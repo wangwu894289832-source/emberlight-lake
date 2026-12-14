@@ -1,11 +1,12 @@
 // Emberlight Lake: cast, wait, hook and reel at sunset.
-// Keyboard and mouse, fully offline, all art and sound generated in code.
+// Keyboard and mouse, fully offline. Scene/fish/UI drawn in code,
+// characters are painted sprites (game/assets), sound synthesized.
 
-import { VIEW, SPOTS, RODS, BAITS, DAY_SECONDS, CUT_LINE_COST, SPECIES, dayGoal, GOAL_BONUS, streakBonus, DUSK_SECONDS, DUSK_RARE_BONUS, DUSK_BITE_SPEED, pickSpecies, rollWeight, fishValue } from './config.js';
+import { VIEW, SPOTS, RODS, BAITS, CHUMS, DAY_SECONDS, CUT_LINE_COST, SPECIES, ALIEN_BOUNTY_MIN, ALIEN_BOUNTY_MAX, dayGoal, GOAL_BONUS, streakBonus, DUSK_SECONDS, DUSK_RARE_BONUS, DUSK_BITE_SPEED, pickSpecies, rollWeight, fishValue } from './config.js';
 import { LakeAudio } from './audio.js';
-import { drawSky, drawWater, drawDockAndAngler, drawFireflies, drawDiver, rodTip } from './render.js';
+import { drawSky, drawWater, drawDockAndAngler, drawFireflies, drawGrade, drawDiver, drawAlien, drawMermaid, rodTip } from './render.js';
 import { drawFish } from './fish-art.js';
-import { drawHud, drawCatchCard, drawShopPanel, drawDayEnd } from './ui.js';
+import { drawHud, drawCatchCard, drawShopPanel, drawDayEnd, drawAlienChoice, drawMermaidChoice } from './ui.js';
 import { applyShot } from './shots.js';
 
 const canvas = document.getElementById('game');
@@ -33,6 +34,7 @@ const state = {
   bobber: { x: 372, y: 318 }, bobberFrom: null, bobberTo: null, flyT: 0,
   biteTimer: 0, nibbleTimer: 0, biteWindow: 0, dip: 0,
   hooked: null, fishPos: { x: 760, y: 528 }, fishDistance: 0, fishStamina: 1,
+  fishSwim: { x: 760, y: 528, vx: 0, vy: 0, phase: 0, leap: 0 }, fishAngle: 0,
   tension: 0, slackTimer: 0, holding: false, rodBend: 0,
   message: 'Emberlight Lake', subMessage: 'Hold to charge your cast — deep water hides rarer fish',
   messageTimer: 6, buttons: [], shadows: [], rings: [], drops: [], pendingDusk: false,
@@ -43,6 +45,12 @@ const state = {
   // Grumpy Diver state: dock brawl, dizzy stars, farewell swim-off, bubbles.
   brawl: null, dizzyTimer: 0, diverFarewell: null, bubbles: [],
   diverStats: { landed: 0, punched: 0, dodges: 0 },
+  // Chum (打窝): stock per tier, selected tier, active slick timer.
+  chumStock: [1, 0, 0], chumTier: 0, chumActive: null,
+  // Wonder catches: alien spy choice, mermaid deal, her day of hunting.
+  alienChoice: null, alienEvent: null,
+  mermaidChoice: null, mermaidHelp: null, mermaidEvent: null,
+  wonderStats: { aliens: 0, sold: 0, freed: 0, mermaids: 0, helped: 0, gifts: 0, robbed: 0, chumThrown: 0 },
 };
 
 for (let i = 0; i < 8; i++) {
@@ -117,12 +125,13 @@ function landBobber() {
   state.bobber = { ...state.bobberTo };
   const deep = state.bobber.x > 850 || state.bobber.y < 500;
   const spotSpeed = state.spot.biteSpeed;
-  state.biteTimer = (2.6 + rng() * 4.6) / spotSpeed * (deep ? 1.15 : 0.9) / (isDusk() ? DUSK_BITE_SPEED : 1);
+  const chumMult = state.chumActive ? CHUMS[state.chumActive.tier].biteMult : 1;
+  state.biteTimer = (2.6 + rng() * 4.6) / spotSpeed * (deep ? 1.15 : 0.9) / (isDusk() ? DUSK_BITE_SPEED : 1) / chumMult;
   state.nibbleTimer = 0.9 + rng() * 1.2;
   state.deepCast = deep;
   splash(state.bobber.x, state.bobber.y, 14);
   audio.plop();
-  say(deep ? 'Deep water…' : 'Bobber down', isDusk() ? 'Dusk bite: fish strike faster and rarer now' : 'Watch for nibbles — wait for the big splash', 3);
+  say(deep ? 'Deep water…' : 'Bobber down', state.chumActive ? `${CHUMS[state.chumActive.tier].name} slick is working — bites come fast!` : isDusk() ? 'Dusk bite: fish strike faster and rarer now' : 'Watch for nibbles — wait for the big splash', 3);
 }
 
 function startBite() {
@@ -136,14 +145,20 @@ function startBite() {
 
 function hookFish() {
   const bait = BAITS[state.baitTier];
-  const species = pickSpecies(state.spot, { rareBonus: bait.rareBonus + (state.deepCast ? 0.06 : 0) + (isDusk() ? DUSK_RARE_BONUS : 0) }, rng);
+  const chum = state.chumActive ? CHUMS[state.chumActive.tier] : null;
+  const species = pickSpecies(state.spot, { rareBonus: bait.rareBonus + (state.deepCast ? 0.06 : 0) + (isDusk() ? DUSK_RARE_BONUS : 0) }, rng, chum);
   const kg = rollWeight(species, rng);
-  state.hooked = { species, kg, value: fishValue(species, kg), surge: 0, surgeTimer: 1.6 + rng() * 1.6 };
+  // The Alien Spy's worth is his government bounty, not his weight.
+  const value = species.danger === 'alien'
+    ? ALIEN_BOUNTY_MIN + Math.floor(rng() * (ALIEN_BOUNTY_MAX - ALIEN_BOUNTY_MIN + 1))
+    : fishValue(species, kg);
+  state.hooked = { species, kg, value, surge: 0, surgeTimer: 1.6 + rng() * 1.6 };
   state.fishDistance = 7 + state.power * 8 + kg * 0.5;
   state.fishStamina = 1;
   state.tension = 0.34;
   state.slackTimer = 0;
   state.fishPos = { ...state.bobber };
+  state.fishSwim = { x: state.bobber.x, y: state.bobber.y, vx: 60, vy: 0, phase: rng() * 6.28, leap: 0 };
   state.mode = 'reeling';
   state.drag = 0;
   state.speciesLog[species.id] = (state.speciesLog[species.id] || 0) + 1;
@@ -157,6 +172,14 @@ function hookFish() {
     audio.bubbles();
     splash(state.fishPos.x, state.fishPos.y, 44);
     say('⚠ Something heavy…', 'Bubbles?! That is NOT a fish — X cuts the line!', 4);
+  } else if (species.danger === 'alien') {
+    audio.alien();
+    splash(state.fishPos.x, state.fishPos.y, 40);
+    say('🛸 Something is beeping…', 'That is NOT from this lake — land it, the government pays well!', 4.5);
+  } else if (species.danger === 'mermaid') {
+    audio.mermaid();
+    splash(state.fishPos.x, state.fishPos.y, 40);
+    say('🧜 A song from the deep…', 'Something beautiful is on the line — reel gently!', 4.5);
   } else if (species.danger === 'drag') {
     audio.danger();
     splash(state.fishPos.x, state.fishPos.y, 60);
@@ -164,6 +187,20 @@ function hookFish() {
   } else {
     say(`${species.name} on the line!`, 'Hold to reel · ease off when tension hits red', 3.5);
   }
+}
+
+// Escape chance rolled at the start of every surge (the fish's big run).
+// Skilled tension play keeps it near the base rate; red-lining the line or
+// letting it go slack roughly doubles it, a tired fish rarely shakes free.
+// Over a whole fight that lands ~90%+ of common fish, ~55-70% of 5-star
+// fish and Old Mossback — landing is earned, never guaranteed.
+export function escapeChance(species, tension, stamina) {
+  const base = [0, 0.01, 0.02, 0.035, 0.06, 0.085][species.rarity] || 0.035;
+  let p = species.danger === 'drag' ? 0.085 : base;
+  if (tension > 0.8) p *= 2.2;
+  else if (tension < 0.25) p *= 1.6;
+  if (stamina < 0.5) p *= 0.45;
+  return Math.min(0.45, p);
 }
 
 function loseFish(reason) {
@@ -175,6 +212,7 @@ function loseFish(reason) {
   state.tension = 0;
   if (reason === 'snap') { audio.snap(); say('The line snapped!', `${name} took the lure and the story with it`, 4); }
   else if (reason === 'slack') { audio.splash(); say('Too much slack…', `${name} shook the hook free`, 4); }
+  else if (reason === 'shake') { audio.splash(); splash(state.fishPos.x, state.fishPos.y, 46); say('It shook the hook!', `${name} tore free on its run — the big ones get away sometimes`, 4); }
   else { audio.splash(); say('It slipped away', 'A heartbeat earlier on the hook next time', 4); }
   checkDusk();
 }
@@ -201,6 +239,8 @@ function landFish() {
   state.drag = 0;
   if (c.species.danger === 'bite') return startChase(c);
   if (c.species.danger === 'diver') return startBrawl(c);
+  if (c.species.danger === 'alien') return startAlien(c);
+  if (c.species.danger === 'mermaid') return startMermaid(c);
   const goalHit = recordCatch(c);
   state.mode = 'caught';
   state.rodBend = 0.25;
@@ -222,6 +262,8 @@ function cutLine() {
   if (state.mode !== 'reeling' || !state.hooked) return false;
   const name = state.hooked.species.name;
   const wasDiver = state.hooked.species.danger === 'diver';
+  const wasAlien = state.hooked.species.danger === 'alien';
+  const wasMermaid = state.hooked.species.danger === 'mermaid';
   if (wasDiver) {
     state.diverFarewell = { x: state.fishPos.x, y: state.fishPos.y, timer: 2.6 };
   }
@@ -239,6 +281,14 @@ function cutLine() {
   if (wasDiver) {
     audio.bubbles();
     say('✂ Line cut!', `The diver gives you a thumbs-up and swims off · -$${cost} · streak safe`, 4);
+  } else if (wasAlien) {
+    audio.beam();
+    state.alienEvent = { kind: 'free', timer: 2.4, value: 0, x: state.fishPos.x, y: state.fishPos.y };
+    say('✂ Line cut!', `The spy beams away — the bounty with him · -$${cost} · streak safe`, 4);
+  } else if (wasMermaid) {
+    audio.mermaid();
+    state.mermaidEvent = { kind: 'wave', timer: 2.4, fish: null };
+    say('✂ Line cut!', `She waves and slips into the deep · -$${cost} · streak safe`, 4);
   } else {
     say('✂ Line cut!', `${name} swims off · -$${cost} for a new lure · smart, not sorry`, 4);
   }
@@ -487,6 +537,167 @@ function pulledIn() {
     `-$${lost} · 10s of light · the cap stayed on, somehow`, 4.5);
 }
 
+
+// ---------- chum (打窝): feed the swim, richer fish come ----------
+
+// Scatter the selected chum tier. While the slick lasts bites come
+// faster and rare fish crowd in (see CHUMS in config.js for the odds).
+function throwChum() {
+  if (state.panel !== 'none' || state.mode === 'dayend') return false;
+  if (['reeling', 'bite', 'chase', 'brawl', 'soaked', 'alien', 'mermaid'].includes(state.mode)) return false;
+  const tier = state.chumTier;
+  const chum = CHUMS[tier];
+  if (state.chumStock[tier] <= 0) {
+    say(`No ${chum.name} left!`, `Buy more in the shop (B) — $${chum.price} a bag, sell fish to pay for it`, 3.4);
+    return false;
+  }
+  state.chumStock[tier] -= 1;
+  state.wonderStats.chumThrown += 1;
+  const x = state.mode === 'waiting' ? state.bobber.x : 760 + state.spotIndex * 90;
+  const y = state.mode === 'waiting' ? state.bobber.y : 545;
+  state.chumActive = { tier, timer: chum.seconds, total: chum.seconds, x, y };
+  audio.ensure();
+  audio.chum();
+  splash(x, y, 34);
+  for (let i = 0; i < 3; i++) state.rings.push({ x: x + (i - 1) * 46, y: y + (i % 2) * 16, r: 8 + i * 7, alpha: 0.8 });
+  say(`打窝! ${chum.name} scattered`, `${chum.blurb} · ${chum.seconds}s of slick`, 3.6);
+  return true;
+}
+
+function cycleChumHint() {
+  const chum = CHUMS[state.chumTier];
+  say(`Chum: ${chum.name} ×${state.chumStock[state.chumTier]}`,
+    `${chum.blurb} · G throws it · $${chum.price} a bag in the shop`, 2.8);
+}
+
+function cycleChum() {
+  state.chumTier = (state.chumTier + 1) % CHUMS.length;
+  const chum = CHUMS[state.chumTier];
+  say(`Chum: ${chum.name} ×${state.chumStock[state.chumTier]}`,
+    `${chum.blurb} · G throws it · $${chum.price} a bag in the shop`, 2.8);
+}
+
+// ---------- the Alien Spy: sell him to the government, or let him go ----------
+
+function startAlien(c) {
+  state.mode = 'alien';
+  state.rodBend = 0.1;
+  state.tension = 0;
+  state.wonderStats.aliens += 1;
+  if (!state.codex.includes('alien')) state.codex.push('alien');
+  state.alienChoice = { fish: c, timer: 0 };
+  audio.alien();
+  splash(470, 560, 44);
+  say('🛸 YOU CAUGHT AN ALIEN SPY!', `The government will pay $${c.value} for him — your call`, 6);
+}
+
+function resolveAlien(sell) {
+  if (state.mode !== 'alien' || !state.alienChoice) return false;
+  const c = state.alienChoice.fish;
+  state.alienChoice = null;
+  state.mode = 'escaped';
+  if (sell) {
+    state.wonderStats.sold += 1;
+    state.coins += c.value;
+    state.daySoldValue += c.value; // counts toward the daily goal
+    state.alienEvent = { kind: 'sold', timer: 3.0, value: c.value, x: 478, y: 504 };
+    const goalHit = checkGoal();
+    audio.coin();
+    audio.alien();
+    say(`💰 SOLD TO THE GOVERNMENT! +$${c.value}`,
+      `A black helicopter takes him away · coins now ${state.coins}` +
+      (goalHit ? ` · Daily goal hit: +${GOAL_BONUS} coins!` : ''), 5.5);
+  } else {
+    state.wonderStats.freed += 1;
+    state.alienEvent = { kind: 'free', timer: 2.8, value: 0, x: 478, y: 504 };
+    audio.beam();
+    say('🛸 You let the spy go', 'He salutes, beams up, and owes you one · streak safe', 4.5);
+  }
+  checkDusk();
+  return true;
+}
+
+// ---------- the Mermaid: release her, or let her hunt for you ----------
+
+function startMermaid(c) {
+  state.mode = 'mermaid';
+  state.rodBend = 0.1;
+  state.tension = 0;
+  state.wonderStats.mermaids += 1;
+  if (!state.codex.includes('mermaid')) state.codex.push('mermaid');
+  state.mermaidChoice = { fish: c, timer: 0 };
+  audio.mermaid();
+  splash(560, 560, 40);
+  say('🧜 THE MERMAID OF EMBERLIGHT!', 'She offers a deal — release her, or let her hunt for you', 6);
+}
+
+// A fish added outside the rod: basket, codex and counts, streak untouched.
+function addToBasket(c) {
+  state.basket.push(c);
+  state.basketValue += c.value;
+  state.caughtCount += 1;
+  state.dayCaught += 1;
+  if (!state.codex.includes(c.species.id)) state.codex.push(c.species.id);
+  state.speciesLog[c.species.id] = (state.speciesLog[c.species.id] || 0) + 1;
+  if (!state.bestCatch || c.value > state.bestCatch.value) state.bestCatch = c;
+  return checkGoal();
+}
+
+function giftFish(goodOnly) {
+  const pool = SPECIES.filter((sp) => !sp.danger && (!goodOnly || sp.rarity >= 2));
+  const weights = pool.map((sp) => (state.spot.weights[sp.id] || 1) * (goodOnly ? sp.rarity : 1));
+  const total = weights.reduce((a, w) => a + w, 0);
+  let roll = rng() * total;
+  let species = pool[pool.length - 1];
+  for (let i = 0; i < pool.length; i++) {
+    roll -= weights[i];
+    if (roll <= 0) { species = pool[i]; break; }
+  }
+  const kg = rollWeight(species, rng);
+  return { species, kg, value: fishValue(species, kg) };
+}
+
+function resolveMermaid(help, roll = rng()) {
+  if (state.mode !== 'mermaid' || !state.mermaidChoice) return false;
+  state.mermaidChoice = null;
+  state.mode = 'escaped';
+  if (help) {
+    // She hunts for the rest of the day: a fish every ~14 seconds.
+    state.mermaidHelp = { timer: 6, interval: 14 };
+    state.mermaidEvent = { kind: 'hunt', timer: 2.6, fish: null };
+    audio.mermaid();
+    say('🧜 She hunts for you today!',
+      'Every ~14s she tosses a fish into your basket until dusk', 5);
+  } else if (roll < 0.5) {
+    // Released — and she robs you. Mermaids have moods.
+    if (state.basket.length) {
+      const idx = Math.floor(rng() * state.basket.length);
+      const [stolen] = state.basket.splice(idx, 1);
+      state.basketValue = Math.max(0, state.basketValue - stolen.value);
+      state.wonderStats.robbed += 1;
+      state.mermaidEvent = { kind: 'rob', timer: 2.8, fish: stolen };
+      audio.splash(true);
+      say('🧜 She robbed you!',
+        `Released her — she snatched your ${stolen.species.name} ($${stolen.value}) and vanished, laughing`, 5);
+    } else {
+      state.mermaidEvent = { kind: 'wave', timer: 2.4, fish: null };
+      say('🧜 Released!', 'She looks for a fish to steal, finds an empty basket, and shrugs away', 4.5);
+    }
+  } else {
+    const gift = giftFish(true);
+    const goalHit = addToBasket(gift);
+    state.wonderStats.gifts += 1;
+    state.mermaidEvent = { kind: 'gift', timer: 2.8, fish: gift };
+    audio.gift();
+    splash(470, 552, 34);
+    say('🧜 She pities you — a gift!',
+      `Released her, and she tosses you a ${gift.species.name} · $${gift.value}` +
+      (goalHit ? ` · Daily goal hit: +${GOAL_BONUS} coins!` : ''), 5);
+  }
+  checkDusk();
+  return true;
+}
+
 function checkDusk() {
   if (state.pendingDusk && (state.mode === 'caught' || state.mode === 'escaped' || state.mode === 'aim')) {
     setTimeout(endDay, 1400);
@@ -501,6 +712,8 @@ function endDay() {
   state.basketValue = 0;
   state.mode = 'dayend';
   state.panel = 'none';
+  state.mermaidHelp = null;
+  state.chumActive = null;
   state.pendingDusk = false;
   audio.dayEnd();
   if (state.dayEarned > 0) audio.coin();
@@ -534,6 +747,40 @@ function update(dt) {
   state.time += dt;
   if (state.dodgeT > 0) state.dodgeT = Math.max(0, state.dodgeT - dt);
   if (state.dizzyTimer > 0) state.dizzyTimer = Math.max(0, state.dizzyTimer - dt);
+  if (state.chumActive && state.panel === 'none' && state.mode !== 'dayend') {
+    state.chumActive.timer -= dt;
+    if (Math.random() < dt * 2.2) {
+      state.rings.push({ x: state.chumActive.x + (rng() - 0.5) * 150, y: state.chumActive.y + (rng() - 0.5) * 44, r: 6, alpha: 0.55 });
+    }
+    if (state.chumActive.timer <= 0) {
+      state.chumActive = null;
+      say('The chum slick fades', 'G throws another bag — richer chum, richer fish', 2.8);
+    }
+  }
+  if (state.alienEvent) {
+    state.alienEvent.timer -= dt;
+    if (state.alienEvent.timer <= 0) state.alienEvent = null;
+  }
+  if (state.mermaidEvent) {
+    state.mermaidEvent.timer -= dt;
+    if (state.mermaidEvent.timer <= 0) state.mermaidEvent = null;
+  }
+  // The mermaid hunts: a random fish lands in the basket every interval.
+  if (state.mermaidHelp && state.panel === 'none' && state.mode !== 'dayend' && state.timeLeft > 0) {
+    state.mermaidHelp.timer -= dt;
+    if (state.mermaidHelp.timer <= 0) {
+      state.mermaidHelp.timer = state.mermaidHelp.interval;
+      const gift = giftFish(false);
+      const goalHit = addToBasket(gift);
+      state.wonderStats.helped += 1;
+      state.mermaidEvent = { kind: 'gift', timer: 2.6, fish: gift };
+      audio.gift();
+      splash(470, 552, 30);
+      say(`🧜 She caught you a ${gift.species.name}!`,
+        `$${gift.value} into the basket · ${state.wonderStats.helped} from her today` +
+        (goalHit ? ` · Daily goal hit: +${GOAL_BONUS} coins!` : ''), 3.6);
+    }
+  }
   if (state.diverFarewell) {
     state.diverFarewell.timer -= dt;
     state.diverFarewell.x += dt * 46;
@@ -547,7 +794,7 @@ function update(dt) {
     state.messageTimer -= dt;
     if (state.messageTimer <= 0 && state.mode !== 'bite') { state.message = ''; state.subMessage = ''; }
   }
-  if (state.panel === 'none' && state.mode !== 'dayend' && state.timeLeft > 0) {
+  if (state.panel === 'none' && state.mode !== 'dayend' && state.mode !== 'alien' && state.mode !== 'mermaid' && state.timeLeft > 0) {
     state.timeLeft = Math.max(0, state.timeLeft - dt);
     if (state.timeLeft === 0) {
       if (state.mode === 'aim' || state.mode === 'waiting' || state.mode === 'flying') endDay();
@@ -633,6 +880,16 @@ function updateReeling(dt) {
     fish.surgeTimer = 1.8 + rng() * 2.0;
     splash(state.fishPos.x, state.fishPos.y, 18);
     audio.splash();
+    // The run: the fish bolts away from the dock and sideways, and rolls
+    // its escape chance — tension discipline is what keeps it hooked.
+    const sw = state.fishSwim;
+    const dart = 190 + fish.species.fight * 90;
+    sw.vx += dart * (0.75 + rng() * 0.5);
+    sw.vy += (rng() - 0.5) * 150;
+    if (rng() < 0.45) sw.leap = 1;
+    if (rng() < escapeChance(fish.species, state.tension, state.fishStamina)) {
+      return loseFish('shake');
+    }
   }
   const surging = fish.surge > 0;
   if (surging) fish.surge -= dt;
@@ -640,8 +897,8 @@ function updateReeling(dt) {
   // Old Mossback hauls the angler toward the edge: holding on feeds the
   // drag, easing off lets the angler claw back — but the fish takes line.
   if (fish.species.danger === 'drag') {
-    const pull = (state.holding ? 0.105 : 0.028) * (surging ? 2.1 : 1);
-    const claw = state.holding ? 0 : 0.085;
+    const pull = (state.holding ? 0.085 : 0.022) * (surging ? 2.0 : 1);
+    const claw = state.holding ? 0 : 0.10;
     state.drag = Math.max(0, Math.min(1, state.drag + (pull - claw) * dt));
     if (state.drag >= 1) return pulledIn();
     if (state.drag > 0.72 && Math.random() < dt * 3) {
@@ -652,7 +909,7 @@ function updateReeling(dt) {
     const gain = (0.33 + fish.species.fight * 0.16) * (surging ? 1.55 : 1) * (1 - rod.tensionBonus * 0.55);
     state.tension += gain * dt;
     if (state.tension < 0.92) {
-      const haul = fish.species.danger === 'drag' ? 0.55 : 1;
+      const haul = fish.species.danger === 'drag' ? 0.7 : 1;
       state.fishDistance -= dt * (2.9 - state.tension * 1.5) * (surging ? 0.25 : 1) * haul;
       if (state.tension > 0.18 && state.tension < 0.80) state.fishStamina -= dt * 0.075;
     }
@@ -669,11 +926,44 @@ function updateReeling(dt) {
   } else state.slackTimer = 0;
   if (state.tension >= 1) return loseFish('snap');
   state.rodBend = 0.25 + state.tension * 0.85;
+  // Real swimming: the fish is a body with velocity. The line anchors it
+  // toward a point set by fishDistance (reeling pulls the anchor to the
+  // dock, a surge lets the fish run out), and it darts, turns and leaps
+  // around that anchor instead of sitting on it.
   const t = Math.max(0, Math.min(1, 1 - state.fishDistance / 17));
-  state.fishPos.x = state.bobber.x + (392 - state.bobber.x) * t;
-  state.fishPos.y = state.bobber.y + (540 - state.bobber.y) * t + Math.sin(state.time * 6) * 4;
+  const anchorX = state.bobber.x + (392 - state.bobber.x) * t;
+  const anchorY = state.bobber.y + (540 - state.bobber.y) * t;
+  const sw = state.fishSwim;
+  sw.phase += dt * (surging ? 13 : 7);
+  const spring = state.holding ? 3.4 : 1.5;
+  sw.vx += (anchorX - sw.x) * spring * dt * 2.2;
+  sw.vy += (anchorY - sw.y) * spring * dt * 2.2;
+  // Tail-beat wiggle perpendicular to travel, plus restless side-to-side.
+  sw.vx += Math.sin(sw.phase) * (surging ? 260 : 110) * dt;
+  sw.vy += Math.cos(sw.phase * 0.83) * (surging ? 120 : 55) * dt;
+  if (!state.holding && surging) sw.vx += 150 * dt; // taking line on the run
+  const damp = Math.exp(-dt * (surging ? 0.9 : 1.7));
+  sw.vx *= damp; sw.vy *= damp;
+  sw.x += sw.vx * dt;
+  sw.y += sw.vy * dt;
+  sw.x = Math.max(400, Math.min(1210, sw.x));
+  sw.y = Math.max(452, Math.min(652, sw.y));
+  if (sw.leap > 0) sw.leap = Math.max(0, sw.leap - dt * 1.5);
+  state.fishPos.x = sw.x;
+  state.fishPos.y = sw.y;
+  const speed = Math.hypot(sw.vx, sw.vy);
+  if (speed > 24) {
+    // Face the way it swims; sprite heads left, so rightward = flip off.
+    const targetAngle = Math.atan2(sw.vy, Math.abs(sw.vx)) * (sw.vx < 0 ? 1 : -1);
+    state.fishAngle += (Math.max(-0.65, Math.min(0.65, targetAngle)) - state.fishAngle) * Math.min(1, dt * 7);
+  }
+  // Wake: churned rings and spray while it runs.
+  if (speed > 130 && Math.random() < dt * 16) {
+    state.rings.push({ x: sw.x - Math.sign(sw.vx || 1) * 30, y: sw.y + 12, r: 8, alpha: 0.55 });
+    splash(sw.x, sw.y + 6, 5);
+  }
   if (surging && Math.random() < dt * 9) splash(state.fishPos.x, state.fishPos.y, 7);
-  if (fish.species.danger === 'diver' && Math.random() < dt * 16) {
+  if ((fish.species.danger === 'diver' || fish.species.danger === 'alien' || fish.species.danger === 'mermaid') && Math.random() < dt * 16) {
     state.bubbles.push({
       x: state.fishPos.x - 60 + rng() * 90, y: state.fishPos.y + 16,
       r: 3 + rng() * 6, life: 0.7 + rng() * 0.6,
@@ -688,8 +978,8 @@ function updateReeling(dt) {
 function drawLineAndBobber() {
   const tip = rodTip(state);
   const inWater = ['waiting', 'bite', 'reeling'].includes(state.mode);
-  const target = state.mode === 'reeling' ? { x: state.fishPos.x - 96, y: state.fishPos.y - 34 }
-    : state.mode === 'chase' || state.mode === 'brawl' || state.mode === 'soaked' ? { x: tip.x + 10, y: tip.y + 46 }
+  const target = state.mode === 'reeling' ? { x: state.fishPos.x + (state.fishSwim.vx < 12 ? -96 : 96), y: state.fishPos.y - 34 }
+    : ['chase', 'brawl', 'soaked', 'alien', 'mermaid'].includes(state.mode) ? { x: tip.x + 10, y: tip.y + 46 }
     : state.mode === 'caught' ? { x: 408, y: 452 + Math.sin(state.time * 3) * 6 }
     : state.mode === 'aim' ? { x: tip.x + 14, y: tip.y + 52 }
     : state.bobber;
@@ -751,7 +1041,7 @@ function drawLineAndBobber() {
   if (state.mode === 'reeling' && state.hooked) {
     const f = state.hooked;
     const len = 150 + Math.min(190, f.kg * 30);
-    const leap = f.surge > 0 ? Math.sin(Math.min(1, f.surge) * Math.PI) * 66 : 0;
+    const leap = Math.sin(Math.min(1, state.fishSwim.leap) * Math.PI) * 72;
     // Shadow and churned foam on the surface under the leaping fish.
     ctx.fillStyle = 'rgba(12,36,66,0.38)';
     ctx.beginPath();
@@ -769,10 +1059,16 @@ function drawLineAndBobber() {
       // A whole person on the line, mask on, flippers kicking, bubbles flying.
       drawDiver(ctx, state.fishPos.x + 16, state.fishPos.y + 26 - leap * 0.4, state.time,
         { scale: 0.92, swim: true, maskUp: 0, mood: 'angry' });
+    } else if (f.species.danger === 'alien') {
+      drawAlien(ctx, state.fishPos.x + 10, state.fishPos.y + 40 - leap * 0.4, state.time,
+        { scale: 0.88, swim: true, mood: 'caught' });
+    } else if (f.species.danger === 'mermaid') {
+      drawMermaid(ctx, state.fishPos.x, state.fishPos.y + 26 - leap * 0.3, state.time,
+        { scale: 0.95, mood: 'offer', tailLift: 0.9 });
     } else {
       drawFish(ctx, state.fishPos.x, state.fishPos.y - 8 - leap, len,
-        -0.5 + Math.sin(state.time * 9) * 0.22, f.species,
-        { flip: true, wiggle: state.time * 11 });
+        state.fishAngle + (leap > 4 ? -0.35 * Math.sign(state.fishSwim.vx || -1) * -1 : 0), f.species,
+        { flip: state.fishSwim.vx < 12, wiggle: state.time * (f.surge > 0 ? 17 : 11) });
     }
   }
   if (state.mode === 'reeling' && state.hooked && state.hooked.species.danger === 'drag') {
@@ -876,6 +1172,85 @@ function drawLineAndBobber() {
     ctx.lineWidth = 2.4;
     ctx.beginPath(); ctx.ellipse(f.x, f.y + 30, 56, 13, 0, 0, Math.PI * 2); ctx.stroke();
   }
+  // Chum slick: a golden cloud of crumbs drawing fish in.
+  if (state.chumActive) {
+    const ca = state.chumActive;
+    const fade = Math.min(1, ca.timer / 6);
+    const slick = ctx.createRadialGradient(ca.x, ca.y, 8, ca.x, ca.y, 128);
+    slick.addColorStop(0, `rgba(255,214,120,${0.34 * fade})`);
+    slick.addColorStop(0.65, `rgba(255,190,90,${0.16 * fade})`);
+    slick.addColorStop(1, 'rgba(255,190,90,0)');
+    ctx.fillStyle = slick;
+    ctx.beginPath(); ctx.ellipse(ca.x, ca.y, 132, 40, 0, 0, Math.PI * 2); ctx.fill();
+    ctx.fillStyle = `rgba(255,232,170,${0.85 * fade})`;
+    for (let i = 0; i < 26; i++) {
+      const a = i * 2.399 + state.time * 0.35;
+      const r = 16 + ((i * 37) % 104);
+      ctx.beginPath();
+      ctx.arc(ca.x + Math.cos(a) * r, ca.y + Math.sin(a) * r * 0.3, 2 + (i % 3), 0, Math.PI * 2);
+      ctx.fill();
+    }
+  }
+  if (state.mode === 'alien' && state.alienChoice) {
+    ctx.fillStyle = 'rgba(30,16,8,0.35)';
+    ctx.beginPath(); ctx.ellipse(478, 510, 56, 9, 0, 0, Math.PI * 2); ctx.fill();
+    drawAlien(ctx, 472, 508, state.time, { scale: 1.14, mood: 'caught' });
+  }
+  if (state.alienEvent) {
+    const ev = state.alienEvent;
+    const t = 1 - Math.max(0, ev.timer) / 3.0;
+    if (ev.kind === 'sold') {
+      drawAlien(ctx, ev.x, ev.y - t * 150, state.time, { scale: 1.0, mood: 'caught', beam: 0.55 });
+      // Government helicopter winching him away.
+      const hx = ev.x + 190 - t * 130, hy = 150;
+      ctx.strokeStyle = 'rgba(20,24,36,0.9)';
+      ctx.lineWidth = 3;
+      ctx.beginPath(); ctx.moveTo(hx - 20, hy + 26); ctx.lineTo(ev.x + 6, ev.y - t * 150 - 240); ctx.stroke();
+      ctx.fillStyle = '#1c2430';
+      ctx.beginPath(); ctx.ellipse(hx, hy, 62, 24, 0, 0, Math.PI * 2); ctx.fill();
+      ctx.fillRect(hx + 48, hy - 8, 64, 11);
+      ctx.fillRect(hx + 104, hy - 26, 9, 34);
+      ctx.strokeStyle = '#1c2430';
+      ctx.lineWidth = 5;
+      const ra = state.time * 34;
+      ctx.beginPath();
+      ctx.moveTo(hx - Math.cos(ra) * 92, hy - 30 - Math.sin(ra) * 5);
+      ctx.lineTo(hx + Math.cos(ra) * 92, hy - 30 + Math.sin(ra) * 5);
+      ctx.stroke();
+      ctx.fillStyle = '#ffd166';
+      ctx.font = '900 17px system-ui, sans-serif';
+      ctx.textAlign = 'center';
+      ctx.fillText('GOVT', hx - 6, hy + 6);
+    } else {
+      drawAlien(ctx, ev.x, ev.y - t * t * 330, state.time, { scale: 1.0, mood: 'free', beam: Math.min(1, t * 2.4) });
+    }
+  }
+  if (state.mode === 'mermaid' && state.mermaidChoice) {
+    drawMermaid(ctx, 556, 552, state.time, { scale: 1.16, mood: 'offer', tailLift: 0.85 });
+    ctx.strokeStyle = 'rgba(230,250,255,0.55)';
+    ctx.lineWidth = 2.4;
+    ctx.beginPath(); ctx.ellipse(566, 556, 86, 17, 0, 0, Math.PI * 2); ctx.stroke();
+  }
+  if (state.mermaidEvent) {
+    const ev = state.mermaidEvent;
+    const mood = ev.kind === 'rob' ? 'sly' : 'kind';
+    drawMermaid(ctx, 566, 548, state.time, { scale: 1.0, mood, tailLift: ev.kind === 'rob' ? 1 : 0.7 });
+    ctx.strokeStyle = 'rgba(230,250,255,0.55)';
+    ctx.lineWidth = 2.4;
+    ctx.beginPath(); ctx.ellipse(566, 556, 86, 17, 0, 0, Math.PI * 2); ctx.stroke();
+    if (ev.fish) {
+      const hop = Math.abs(Math.sin(state.time * 6)) * 46;
+      drawFish(ctx, 486, 512 - hop, 104, ev.kind === 'rob' ? 0.5 : -0.4, ev.fish.species,
+        { flip: ev.kind === 'rob', wiggle: state.time * 12 });
+    }
+  } else if (state.mermaidHelp && state.mode !== 'mermaid') {
+    // Her tail splashes out in the lake between catches.
+    const tx = 900 + Math.sin(state.time * 0.4) * 130;
+    ctx.strokeStyle = 'rgba(230,250,255,0.5)';
+    ctx.lineWidth = 2.2;
+    ctx.beginPath(); ctx.ellipse(tx, 566, 54, 12, 0, 0, Math.PI * 2); ctx.stroke();
+    drawMermaid(ctx, tx, 574, state.time, { scale: 0.62, mood: 'kind', tailLift: 1 });
+  }
   for (const bb of state.bubbles) {
     ctx.strokeStyle = 'rgba(220,246,255,0.85)';
     ctx.lineWidth = 1.8;
@@ -922,8 +1297,11 @@ function draw() {
   drawDockAndAngler(ctx, state, state.time);
   drawLineAndBobber();
   drawFireflies(ctx, state.time, state.dayT);
+  drawGrade(ctx, state, state.time);
   drawHud(ctx, state);
   if (state.mode === 'caught') drawCatchCard(ctx, state);
+  if (state.mode === 'alien') drawAlienChoice(ctx, state);
+  if (state.mode === 'mermaid') drawMermaidChoice(ctx, state);
   if (state.panel !== 'none') drawShopPanel(ctx, state);
   if (state.mode === 'dayend') drawDayEnd(ctx, state);
 }
@@ -933,6 +1311,7 @@ function draw() {
 function pressAction() {
   audio.ensure();
   if (state.panel !== 'none' || state.mode === 'dayend') return;
+  if (state.mode === 'alien' || state.mode === 'mermaid') return; // choose with the buttons
   if (state.mode === 'aim') {
     state.charging = true;
     state.power = 0;
@@ -962,7 +1341,7 @@ function releaseAction() {
 function runButton(id) {
   audio.ensure();
   if (id.startsWith('spot:')) {
-    if (['reeling', 'bite', 'flying', 'chase', 'brawl', 'soaked'].includes(state.mode)) return;
+    if (['reeling', 'bite', 'flying', 'chase', 'brawl', 'soaked', 'alien', 'mermaid'].includes(state.mode)) return;
     state.spotIndex = Number(id.slice(5));
     state.spot = SPOTS[state.spotIndex];
     if (state.mode === 'waiting') state.mode = 'aim';
@@ -994,6 +1373,24 @@ function runButton(id) {
       audio.coin();
     }
   } else if (id === 'cut-line') cutLine();
+  else if (id === 'throw-chum') throwChum();
+  else if (id.startsWith('chum-tier:')) {
+    state.chumTier = Number(id.slice(11));
+    cycleChumHint();
+  } else if (id.startsWith('buy-chum:')) {
+    const tier = Number(id.slice(9));
+    const chum = CHUMS[tier];
+    if (state.coins >= chum.price) {
+      state.coins -= chum.price;
+      state.chumStock[tier] += 1;
+      state.chumTier = tier;
+      say(`${chum.name} ×${state.chumStock[tier]} in the bag`, `${chum.blurb} · G throws it`, 3);
+      audio.coin();
+    }
+  } else if (id === 'alien-sell') resolveAlien(true);
+  else if (id === 'alien-free') resolveAlien(false);
+  else if (id === 'mermaid-release') resolveMermaid(false);
+  else if (id === 'mermaid-help') resolveMermaid(true);
   else if (id === 'next-day') nextDay();
 }
 
@@ -1019,10 +1416,16 @@ window.addEventListener('keydown', (event) => {
   if (event.repeat) return;
   keysDown.add(event.code);
   if (event.code === 'Space') { event.preventDefault(); pressAction(); }
-  else if (event.code === 'Digit1') runButton('spot:0');
-  else if (event.code === 'Digit2') runButton('spot:1');
+  else if (event.code === 'Digit1' && state.mode !== 'alien' && state.mode !== 'mermaid') runButton('spot:0');
+  else if (event.code === 'Digit2' && state.mode !== 'alien' && state.mode !== 'mermaid') runButton('spot:1');
   else if (event.code === 'Digit3') runButton('spot:2');
   else if (event.code === 'KeyX') cutLine();
+  else if (event.code === 'KeyG') throwChum();
+  else if (event.code === 'KeyC') cycleChum();
+  else if (state.mode === 'alien' && event.code === 'Digit1') resolveAlien(true);
+  else if (state.mode === 'alien' && event.code === 'Digit2') resolveAlien(false);
+  else if (state.mode === 'mermaid' && event.code === 'Digit1') resolveMermaid(false);
+  else if (state.mode === 'mermaid' && event.code === 'Digit2') resolveMermaid(true);
   else if (event.code === 'KeyB') runButton('shop');
   else if (event.code === 'KeyL') runButton('log');
   else if (event.code === 'KeyM') {
@@ -1047,7 +1450,7 @@ window.addEventListener('keyup', (event) => {
 });
 
 // Screenshot demo states freeze gameplay so the frame can be captured.
-window.EMBERLIGHT = { state, pressAction, releaseAction, cutLine, hookFish, update, startBrawl, dodgeAttempt };
+window.EMBERLIGHT = { state, pressAction, releaseAction, cutLine, hookFish, update, startBrawl, dodgeAttempt, throwChum, cycleChum, startAlien, resolveAlien, startMermaid, resolveMermaid, giftFish, runButton };
 const shotName = params.get('shot');
 if (shotName) applyShot(state, shotName);
 

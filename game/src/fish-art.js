@@ -1,6 +1,7 @@
-// Procedural fish art: each species is drawn from its shape, colours and markings.
-// Layered fins with rays, gradient body, scale arcs and a lateral line so the
-// fish read as real animals at screenshot size, not flat icons.
+// Fish art: painted sprites (game/assets/fish/) when loaded, with the
+// procedural drawing below as fallback. Sprites face left; the procedural
+// fish faces right, so flip:true (head left) draws the sprite unmirrored.
+import { getSprite } from './sprites.js';
 
 function bodyPath(ctx, len, depth, shape) {
   const h = depth / 2;
@@ -59,6 +60,21 @@ function fin(ctx, rootX, rootY, pts, color, alpha, rayColor) {
 }
 
 export function drawFish(ctx, x, y, len, angle, species, opts = {}) {
+  const sprite = getSprite(`fish/${species.id}`);
+  if (sprite) {
+    const iw = sprite.naturalWidth || sprite.width;
+    const ih = sprite.naturalHeight || sprite.height;
+    const h = len * (ih / iw);
+    const wag = Math.sin(opts.wiggle || 0) * 0.045;
+    ctx.save();
+    ctx.translate(x, y);
+    ctx.rotate(angle + wag);
+    if (!opts.flip) ctx.scale(-1, 1);
+    if (opts.alpha !== undefined) ctx.globalAlpha = opts.alpha;
+    ctx.drawImage(sprite, -len / 2, -h / 2, len, h);
+    ctx.restore();
+    return;
+  }
   const flip = opts.flip ? -1 : 1;
   const wiggle = opts.wiggle || 0;
   const depth = len * (species.shape === 'deep' ? 0.50 : species.shape === 'round' ? 0.44
@@ -70,7 +86,7 @@ export function drawFish(ctx, x, y, len, angle, species, opts = {}) {
   ctx.scale(flip, 1);
 
   // Forked tail fin, translucent with rays — sized like a real caudal fin.
-  const tx = -len * 0.46, tw = len * 0.17, th = depth * 0.66;
+  const tx = -len * 0.46, tw = len * 0.20, th = depth * 0.74;
   fin(ctx, tx, 0, [
     [tx - tw * 0.55, -th * 0.72 + wag],
     [tx - tw, -th + wag],
@@ -128,7 +144,7 @@ export function drawFish(ctx, x, y, len, angle, species, opts = {}) {
     const spots = [[-0.34, -0.16, 0.030], [-0.22, 0.10, 0.040], [-0.10, -0.24, 0.034],
       [0.02, 0.02, 0.046], [0.12, -0.18, 0.030], [0.22, 0.10, 0.026], [-0.28, 0.24, 0.026],
       [0.06, 0.26, 0.030], [-0.16, -0.02, 0.024], [0.18, -0.34, 0.022]];
-    ctx.globalAlpha = species.id === 'koi' ? 0.7 : 0.5;
+    ctx.globalAlpha = species.id === 'koi' ? 0.88 : 0.5;
     for (const [px, py, pr] of spots) {
       ctx.beginPath();
       const prr = species.id === 'trout' ? pr * 0.62 : pr;

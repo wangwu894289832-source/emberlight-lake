@@ -72,4 +72,13 @@ export class LakeAudio {
     this.splash(true);
   }
   dayEnd() { [392, 330, 262].forEach((f, i) => this.tone(f, 0.35, 'sine', 0.14, null, i * 0.16)); }
+  danger() { this.tone(196, 0.22, 'sawtooth', 0.14, 147); this.tone(196, 0.22, 'sawtooth', 0.14, 147, 0.26); }
+  snip() { this.noise(0.06, 0.16, 4200); this.tone(1568, 0.09, 'square', 0.08, 880, 0.03); }
+  chomp() { this.noise(0.09, 0.18, 1100); this.tone(240, 0.12, 'square', 0.12, 90); }
+  gulp() { this.tone(420, 0.3, 'sine', 0.2, 70); this.splash(true); }
+  boing() { this.tone(300, 0.18, 'triangle', 0.14, 720); }
+  bubbles() { for (let i = 0; i < 5; i++) this.tone(500 + i * 160, 0.09, 'sine', 0.07, 900 + i * 160, i * 0.07); }
+  grumble() { this.tone(110, 0.28, 'sawtooth', 0.10, 82); this.tone(98, 0.3, 'sawtooth', 0.10, 74, 0.2); }
+  whoosh() { this.noise(0.16, 0.13, 2400); }
+  punch() { this.noise(0.12, 0.22, 500); this.tone(160, 0.2, 'square', 0.16, 60); }
 }

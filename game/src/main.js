@@ -1,9 +1,9 @@
 // Emberlight Lake: cast, wait, hook and reel at sunset.
 // Keyboard and mouse, fully offline, all art and sound generated in code.
 
-import { VIEW, SPOTS, RODS, BAITS, DAY_SECONDS, pickSpecies, rollWeight, fishValue } from './config.js';
+import { VIEW, SPOTS, RODS, BAITS, DAY_SECONDS, CUT_LINE_COST, SPECIES, dayGoal, GOAL_BONUS, streakBonus, DUSK_SECONDS, DUSK_RARE_BONUS, DUSK_BITE_SPEED, pickSpecies, rollWeight, fishValue } from './config.js';
 import { LakeAudio } from './audio.js';
-import { drawSky, drawWater, drawDockAndAngler, drawFireflies, rodTip } from './render.js';
+import { drawSky, drawWater, drawDockAndAngler, drawFireflies, drawDiver, rodTip } from './render.js';
 import { drawFish } from './fish-art.js';
 import { drawHud, drawCatchCard, drawShopPanel, drawDayEnd } from './ui.js';
 import { applyShot } from './shots.js';
@@ -25,6 +25,8 @@ const state = {
   time: 0, day: 1, timeLeft: DAY_SECONDS, dayT: 0,
   mode: 'aim', panel: 'none', spots: SPOTS, spotIndex: 0, spot: SPOTS[0],
   coins: 25, basket: [], basketValue: 0, caughtCount: 0, dayCaught: 0, dayEarned: 0,
+  streak: 0, bestStreak: 0, codex: [], daySoldValue: 0, goalClaimed: false,
+  lastStreakBonus: 0, lastWasNewSpecies: false,
   bestCatch: null, lastCatch: null, rodTier: 0, baitTier: 0,
   mouse: { x: 820, y: 520 }, aim: { x: 860, y: 515 },
   charging: false, power: 0, powerDir: 1,
@@ -35,6 +37,12 @@ const state = {
   message: 'Emberlight Lake', subMessage: 'Hold to charge your cast — deep water hides rarer fish',
   messageTimer: 6, buttons: [], shadows: [], rings: [], drops: [], pendingDusk: false,
   grip: { x: 292, y: 408 },
+  // Danger-fish state: drag meter (giant), dock chase (biter), soak timer.
+  drag: 0, chase: null, soakTimer: 0, dodgeT: 0, expression: null,
+  speciesLog: {}, dangerStats: { bites: 0, soaks: 0, cuts: 0, dodges: 0 },
+  // Grumpy Diver state: dock brawl, dizzy stars, farewell swim-off, bubbles.
+  brawl: null, dizzyTimer: 0, diverFarewell: null, bubbles: [],
+  diverStats: { landed: 0, punched: 0, dodges: 0 },
 };
 
 for (let i = 0; i < 8; i++) {
@@ -49,6 +57,20 @@ function say(message, sub = '', seconds = 4) {
   state.subMessage = sub;
   state.messageTimer = seconds;
   statusEl.textContent = sub ? `${message}. ${sub}` : message;
+}
+
+// Value earned toward today's goal: fish already sold plus the basket.
+function goalProgress() { return state.daySoldValue + state.basketValue; }
+function isDusk() { return state.timeLeft <= DUSK_SECONDS; }
+
+function checkGoal() {
+  if (!state.goalClaimed && goalProgress() >= dayGoal(state.day)) {
+    state.goalClaimed = true;
+    state.coins += GOAL_BONUS;
+    audio.coin();
+    return true;
+  }
+  return false;
 }
 
 function resize() {
@@ -95,12 +117,12 @@ function landBobber() {
   state.bobber = { ...state.bobberTo };
   const deep = state.bobber.x > 850 || state.bobber.y < 500;
   const spotSpeed = state.spot.biteSpeed;
-  state.biteTimer = (2.6 + rng() * 4.6) / spotSpeed * (deep ? 1.15 : 0.9);
+  state.biteTimer = (2.6 + rng() * 4.6) / spotSpeed * (deep ? 1.15 : 0.9) / (isDusk() ? DUSK_BITE_SPEED : 1);
   state.nibbleTimer = 0.9 + rng() * 1.2;
   state.deepCast = deep;
   splash(state.bobber.x, state.bobber.y, 14);
   audio.plop();
-  say(deep ? 'Deep water…' : 'Bobber down', 'Watch for nibbles — wait for the big splash', 3);
+  say(deep ? 'Deep water…' : 'Bobber down', isDusk() ? 'Dusk bite: fish strike faster and rarer now' : 'Watch for nibbles — wait for the big splash', 3);
 }
 
 function startBite() {
@@ -114,7 +136,7 @@ function startBite() {
 
 function hookFish() {
   const bait = BAITS[state.baitTier];
-  const species = pickSpecies(state.spot, { rareBonus: bait.rareBonus + (state.deepCast ? 0.06 : 0) }, rng);
+  const species = pickSpecies(state.spot, { rareBonus: bait.rareBonus + (state.deepCast ? 0.06 : 0) + (isDusk() ? DUSK_RARE_BONUS : 0) }, rng);
   const kg = rollWeight(species, rng);
   state.hooked = { species, kg, value: fishValue(species, kg), surge: 0, surgeTimer: 1.6 + rng() * 1.6 };
   state.fishDistance = 7 + state.power * 8 + kg * 0.5;
@@ -123,13 +145,30 @@ function hookFish() {
   state.slackTimer = 0;
   state.fishPos = { ...state.bobber };
   state.mode = 'reeling';
+  state.drag = 0;
+  state.speciesLog[species.id] = (state.speciesLog[species.id] || 0) + 1;
   audio.hook();
   splash(state.fishPos.x, state.fishPos.y, 30);
-  say(`${species.name} on the line!`, 'Hold to reel · ease off when tension hits red', 3.5);
+  if (species.danger === 'bite') {
+    audio.danger();
+    say(`⚠ ${species.name}!`, 'It bites — land it and DODGE, or press X to cut the line!', 4);
+  } else if (species.danger === 'diver') {
+    audio.danger();
+    audio.bubbles();
+    splash(state.fishPos.x, state.fishPos.y, 44);
+    say('⚠ Something heavy…', 'Bubbles?! That is NOT a fish — X cuts the line!', 4);
+  } else if (species.danger === 'drag') {
+    audio.danger();
+    splash(state.fishPos.x, state.fishPos.y, 60);
+    say(`⚠ ${species.name}!`, 'It can drag you in — watch the DRAG meter, X cuts the line!', 4);
+  } else {
+    say(`${species.name} on the line!`, 'Hold to reel · ease off when tension hits red', 3.5);
+  }
 }
 
 function loseFish(reason) {
   const name = state.hooked ? state.hooked.species.name : 'The fish';
+  state.streak = 0;
   state.hooked = null;
   state.mode = 'escaped';
   state.rodBend = 0;
@@ -140,21 +179,312 @@ function loseFish(reason) {
   checkDusk();
 }
 
-function landFish() {
-  const c = state.hooked;
-  state.hooked = null;
+// Book a landed fish: streak, codex, basket, daily goal. Returns goal hit.
+function recordCatch(c) {
   state.lastCatch = c;
+  state.streak += 1;
+  state.bestStreak = Math.max(state.bestStreak, state.streak);
+  state.lastStreakBonus = streakBonus(state.streak);
+  state.lastWasNewSpecies = !state.codex.includes(c.species.id);
+  if (state.lastWasNewSpecies) state.codex.push(c.species.id);
   state.basket.push(c);
-  state.basketValue += c.value;
+  state.basketValue += c.value + state.lastStreakBonus;
   state.caughtCount += 1;
   state.dayCaught += 1;
   if (!state.bestCatch || c.value > state.bestCatch.value) state.bestCatch = c;
+  return checkGoal();
+}
+
+function landFish() {
+  const c = state.hooked;
+  state.hooked = null;
+  state.drag = 0;
+  if (c.species.danger === 'bite') return startChase(c);
+  if (c.species.danger === 'diver') return startBrawl(c);
+  const goalHit = recordCatch(c);
   state.mode = 'caught';
   state.rodBend = 0.25;
   audio.caught(c.species.rarity);
   splash(360, 520, 36);
-  say(`${c.species.name}!`, `${c.kg.toFixed(2)} kg · worth $${c.value} · catch #${state.caughtCount}`, 5);
+  say(c.species.danger === 'drag' ? `YOU LANDED ${c.species.name}!` : `${c.species.name}!`,
+    `${c.kg.toFixed(2)} kg · $${c.value}` +
+    (state.lastStreakBonus ? ` + $${state.lastStreakBonus} streak bonus` : '') +
+    (state.lastWasNewSpecies ? ` · NEW species ${state.codex.length}/${SPECIES.length}` : '') +
+    (goalHit ? ` · Daily goal hit: +${GOAL_BONUS} coins!` : ''), 5);
   checkDusk();
+}
+
+// ---------- danger fish: cut the line, dock chase, dragged in ----------
+
+// Snip the line on purpose: lose the fish and a lure, keep your boots dry
+// (and keep your streak — cutting is a decision, not a mistake).
+function cutLine() {
+  if (state.mode !== 'reeling' || !state.hooked) return false;
+  const name = state.hooked.species.name;
+  const wasDiver = state.hooked.species.danger === 'diver';
+  if (wasDiver) {
+    state.diverFarewell = { x: state.fishPos.x, y: state.fishPos.y, timer: 2.6 };
+  }
+  const cost = Math.min(CUT_LINE_COST, state.coins);
+  state.coins -= cost;
+  state.dangerStats.cuts += 1;
+  state.hooked = null;
+  state.drag = 0;
+  state.mode = 'escaped';
+  state.rodBend = 0;
+  state.tension = 0;
+  state.holding = false;
+  audio.snip();
+  splash(state.fishPos.x, state.fishPos.y, 22);
+  if (wasDiver) {
+    audio.bubbles();
+    say('✂ Line cut!', `The diver gives you a thumbs-up and swims off · -$${cost} · streak safe`, 4);
+  } else {
+    say('✂ Line cut!', `${name} swims off · -$${cost} for a new lure · smart, not sorry`, 4);
+  }
+  checkDusk();
+  return true;
+}
+
+// The Snapjaw lands alive and comes for the angler. It hops in, telegraphs
+// a lunge, and snaps: dodge three lunges and it flops into the basket;
+// get caught once and it bites, takes coins and light, and escapes.
+function startChase(c) {
+  state.mode = 'chase';
+  state.rodBend = 0.1;
+  state.tension = 0;
+  state.chase = {
+    fish: c, phase: 'approach', timer: 1.0, dodges: 0,
+    x: 398, y: 492, hopT: 0,
+  };
+  audio.danger();
+  splash(392, 520, 30);
+  say(`⚠ ${c.species.name} is ON THE DOCK!`, 'It is coming for you — SPACE / click to DODGE its lunges!', 4);
+}
+
+function dodgeAttempt() {
+  if (state.mode === 'brawl') return dodgePunch();
+  const ch = state.chase;
+  if (!ch || state.dodgeT > 0.18) return;
+  state.dodgeT = 0.45;
+  audio.boing();
+  if (ch.phase === 'telegraph' || ch.phase === 'lunge') {
+    ch.dodges += 1;
+    state.dangerStats.dodges += 1;
+    ch.phase = 'overshoot';
+    ch.timer = 0.55;
+    say(`Dodged! (${ch.dodges}/3)`, ch.dodges >= 3 ? 'It is winded…' : 'It snaps at empty air — again!', 2.2);
+  }
+}
+
+function updateChase(dt) {
+  const ch = state.chase;
+  if (!ch) return;
+  ch.hopT += dt * 9;
+  ch.timer -= dt;
+  if (ch.phase === 'approach') {
+    ch.x += (318 - ch.x) * dt * 2.4;
+    if (ch.timer <= 0) { ch.phase = 'telegraph'; ch.timer = 0.62; audio.chomp(); }
+  } else if (ch.phase === 'telegraph') {
+    ch.x += Math.sin(state.time * 40) * 1.6; // shaking, about to snap
+    if (ch.timer <= 0) { ch.phase = 'lunge'; ch.timer = 0.30; }
+  } else if (ch.phase === 'lunge') {
+    ch.x -= dt * 340;
+    if (ch.timer <= 0) {
+      if (state.dodgeT > 0.05) { ch.phase = 'overshoot'; ch.timer = 0.4; }
+      else return biteAngler();
+    }
+  } else if (ch.phase === 'overshoot') {
+    ch.x += (372 - ch.x) * dt * 5;
+    if (ch.timer <= 0) {
+      if (ch.dodges >= 3) return winChase();
+      ch.phase = 'approach';
+      ch.timer = 0.85;
+    }
+  }
+}
+
+function winChase() {
+  const c = state.chase.fish;
+  state.chase = null;
+  const goalHit = recordCatch(c);
+  state.mode = 'caught';
+  state.rodBend = 0.25;
+  audio.caught(c.species.rarity);
+  splash(360, 520, 30);
+  say(`${c.species.name} — outsmarted!`,
+    `${c.kg.toFixed(2)} kg · $${c.value} · not a scratch on you` +
+    (goalHit ? ` · Daily goal hit: +${GOAL_BONUS} coins!` : ''), 5);
+  checkDusk();
+}
+
+function biteAngler() {
+  const c = state.chase.fish;
+  state.chase = null;
+  state.dangerStats.bites += 1;
+  state.streak = 0;
+  const lost = Math.min(12, state.coins);
+  state.coins -= lost;
+  state.timeLeft = Math.max(0, state.timeLeft - 6);
+  state.mode = 'escaped';
+  state.rodBend = 0;
+  audio.chomp();
+  splash(360, 530, 36);
+  say(`OUCH! ${c.species.name} bit you!`,
+    `-$${lost} and 6s of light · it flops back into the lake`, 4.5);
+  checkDusk();
+}
+
+// ---------- the Grumpy Diver: you hooked a person, and he is furious ----------
+
+// He hauls himself onto the dock, shoves his mask up, and comes at the
+// angler swinging. Dodge three punches and he cools off, tosses a $20
+// tip for the trouble and dives back in. Take one on the chin and it
+// costs coins, light and the streak — stars included.
+function startBrawl(c) {
+  state.mode = 'brawl';
+  state.rodBend = 0.1;
+  state.tension = 0;
+  state.diverStats.landed += 1;
+  if (!state.codex.includes('diver')) state.codex.push('diver');
+  state.brawl = {
+    fish: c, phase: 'climb', timer: 1.15, dodges: 0,
+    x: 446, feetY: 592, maskUp: 0, punch: 0, windup: 0, speech: '',
+  };
+  audio.grumble();
+  splash(430, 566, 46);
+  say('⚠ YOU HOOKED A DIVER!', 'He is climbing onto the dock — and he looks FURIOUS!', 4);
+}
+
+function dodgePunch() {
+  const b = state.brawl;
+  if (!b || state.dodgeT > 0.18) return;
+  state.dodgeT = 0.45;
+  audio.boing();
+  if (b.phase === 'telegraph' || b.phase === 'punch') {
+    b.dodges += 1;
+    state.diverStats.dodges += 1;
+    b.phase = 'overshoot';
+    b.timer = 0.6;
+    audio.whoosh();
+    say(`Ducked it! (${b.dodges}/3)`,
+      b.dodges >= 3 ? 'He is puffing like a landed fish…' : 'His fist whistles past your cap!', 2.2);
+  }
+}
+
+function updateBrawl(dt) {
+  const b = state.brawl;
+  if (!b) return;
+  b.timer -= dt;
+  b.punch = Math.max(0, b.punch - dt * 3.2);
+  if (b.phase === 'climb') {
+    const t = 1 - Math.max(0, b.timer) / 1.15;
+    b.x = 446 - t * 62;
+    b.feetY = 592 - t * 88;
+    b.maskUp = Math.min(1, t * 1.6);
+    if (Math.random() < dt * 8) splash(b.x - 20, 566, 5);
+    if (b.timer <= 0) {
+      b.phase = 'approach';
+      b.timer = 0.8;
+      b.feetY = 504;
+      audio.grumble();
+      say('⚠ "HEY! That was MY reef!"', 'SPACE / click to DODGE his punches — three and he cools off!', 3.6);
+    }
+  } else if (b.phase === 'approach') {
+    b.x += (352 - b.x) * dt * 3.2;
+    b.windup = 0;
+    if (b.timer <= 0) { b.phase = 'telegraph'; b.timer = 0.62; }
+  } else if (b.phase === 'telegraph') {
+    b.windup = Math.min(1, b.windup + dt * 3.4);
+    if (b.timer <= 0) {
+      b.phase = 'punch';
+      b.timer = 0.30;
+      b.windup = 0;
+      b.punch = 1;
+      audio.whoosh();
+    }
+  } else if (b.phase === 'punch') {
+    b.x -= dt * 150;
+    if (b.timer <= 0) {
+      if (state.dodgeT > 0.05) { b.phase = 'overshoot'; b.timer = 0.45; }
+      else return punchedAngler();
+    }
+  } else if (b.phase === 'overshoot') {
+    b.x += (368 - b.x) * dt * 5;
+    if (b.timer <= 0) {
+      if (b.dodges >= 3) return calmDiver();
+      b.phase = 'approach';
+      b.timer = 0.75;
+    }
+  } else if (b.phase === 'calm') {
+    b.x += (372 - b.x) * dt * 3;
+    if (b.timer <= 0) {
+      b.phase = 'leave';
+      b.timer = 1.05;
+      splash(428, 566, 30);
+      audio.splash(true);
+    }
+  } else if (b.phase === 'leave') {
+    const t = 1 - Math.max(0, b.timer) / 1.05;
+    b.x = 372 + t * 86;
+    b.feetY = 504 + t * t * 96;
+    b.maskUp = 1 - t;
+    if (b.timer <= 0) {
+      state.brawl = null;
+      state.mode = 'escaped';
+      checkDusk();
+    }
+  }
+}
+
+function calmDiver() {
+  const b = state.brawl;
+  b.phase = 'calm';
+  b.timer = 1.9;
+  b.speech = 'Watch where you cast!';
+  state.coins += 20;
+  audio.coin();
+  audio.bubbles();
+  say('"…Fine. Watch where you cast!"',
+    'He tosses you a $20 tip for the trouble and dives back in · streak safe', 4.5);
+}
+
+function punchedAngler() {
+  const b = state.brawl;
+  state.diverStats.punched += 1;
+  state.streak = 0;
+  state.dizzyTimer = 2.4;
+  const lost = Math.min(14, state.coins);
+  state.coins -= lost;
+  state.timeLeft = Math.max(0, state.timeLeft - 8);
+  b.phase = 'calm';
+  b.timer = 1.5;
+  b.speech = 'And stay off my reef!';
+  b.punch = 0;
+  audio.punch();
+  say('POW! The diver decked you!',
+    `-$${lost} and 8s of light · seeing stars · he dives back in`, 4.5);
+}
+
+// Old Mossback wins the tug-of-war: the angler goes in headfirst.
+function pulledIn() {
+  const name = state.hooked ? state.hooked.species.name : 'The giant';
+  state.hooked = null;
+  state.drag = 0;
+  state.dangerStats.soaks += 1;
+  state.streak = 0;
+  const lost = Math.min(15, state.coins);
+  state.coins -= lost;
+  state.timeLeft = Math.max(0, state.timeLeft - 10);
+  state.mode = 'soaked';
+  state.soakTimer = 3.2;
+  state.rodBend = 0;
+  state.tension = 0;
+  state.holding = false;
+  audio.gulp();
+  splash(458, 560, 70);
+  say(`SPLASH! ${name} dragged you in!`,
+    `-$${lost} · 10s of light · the cap stayed on, somehow`, 4.5);
 }
 
 function checkDusk() {
@@ -165,7 +495,7 @@ function checkDusk() {
 
 function endDay() {
   if (state.mode === 'dayend') return;
-  state.dayEarned = state.basketValue;
+  state.dayEarned = state.daySoldValue + state.basketValue;
   state.coins += state.basketValue;
   state.basket = [];
   state.basketValue = 0;
@@ -181,9 +511,11 @@ function nextDay() {
   state.timeLeft = DAY_SECONDS;
   state.dayCaught = 0;
   state.dayEarned = 0;
+  state.daySoldValue = 0;
+  state.goalClaimed = false;
   state.bestCatch = null;
   state.mode = 'aim';
-  say(`Day ${state.day} at Emberlight`, 'The lake is calm and the fish are hungry', 4);
+  say(`Day ${state.day} at Emberlight`, `Daily goal: earn $${dayGoal(state.day)} for a ${GOAL_BONUS}-coin bonus`, 4);
 }
 
 function splash(x, y, count) {
@@ -200,6 +532,17 @@ function splash(x, y, count) {
 
 function update(dt) {
   state.time += dt;
+  if (state.dodgeT > 0) state.dodgeT = Math.max(0, state.dodgeT - dt);
+  if (state.dizzyTimer > 0) state.dizzyTimer = Math.max(0, state.dizzyTimer - dt);
+  if (state.diverFarewell) {
+    state.diverFarewell.timer -= dt;
+    state.diverFarewell.x += dt * 46;
+    if (state.diverFarewell.timer <= 0) state.diverFarewell = null;
+  }
+  state.bubbles = state.bubbles.filter((bb) => {
+    bb.life -= dt; bb.y -= dt * 46; bb.x += Math.sin(state.time * 6 + bb.r) * dt * 16;
+    return bb.life > 0;
+  });
   if (state.messageTimer > 0) {
     state.messageTimer -= dt;
     if (state.messageTimer <= 0 && state.mode !== 'bite') { state.message = ''; state.subMessage = ''; }
@@ -264,6 +607,18 @@ function update(dt) {
     if (state.biteWindow <= 0) loseFish('late');
   } else if (state.mode === 'reeling') {
     updateReeling(dt);
+  } else if (state.mode === 'chase') {
+    updateChase(dt);
+  } else if (state.mode === 'brawl') {
+    updateBrawl(dt);
+  } else if (state.mode === 'soaked') {
+    state.soakTimer -= dt;
+    if (Math.random() < dt * 6) splash(458 + (rng() - 0.5) * 90, 566, 6);
+    if (state.soakTimer <= 0) {
+      state.mode = 'aim';
+      say('Back on the dock, dripping', 'Old Mossback is still out there… X cuts the line', 3.5);
+      checkDusk();
+    }
   } else if (state.mode === 'caught' || state.mode === 'escaped') {
     state.rodBend += (0.12 - state.rodBend) * dt * 4;
   }
@@ -282,11 +637,23 @@ function updateReeling(dt) {
   const surging = fish.surge > 0;
   if (surging) fish.surge -= dt;
   const rod = RODS[state.rodTier];
+  // Old Mossback hauls the angler toward the edge: holding on feeds the
+  // drag, easing off lets the angler claw back — but the fish takes line.
+  if (fish.species.danger === 'drag') {
+    const pull = (state.holding ? 0.105 : 0.028) * (surging ? 2.1 : 1);
+    const claw = state.holding ? 0 : 0.085;
+    state.drag = Math.max(0, Math.min(1, state.drag + (pull - claw) * dt));
+    if (state.drag >= 1) return pulledIn();
+    if (state.drag > 0.72 && Math.random() < dt * 3) {
+      say('⚠ You are sliding!', 'Release to claw back — or press X and cut the line!', 1.6);
+    }
+  }
   if (state.holding) {
     const gain = (0.33 + fish.species.fight * 0.16) * (surging ? 1.55 : 1) * (1 - rod.tensionBonus * 0.55);
     state.tension += gain * dt;
     if (state.tension < 0.92) {
-      state.fishDistance -= dt * (2.9 - state.tension * 1.5) * (surging ? 0.25 : 1);
+      const haul = fish.species.danger === 'drag' ? 0.55 : 1;
+      state.fishDistance -= dt * (2.9 - state.tension * 1.5) * (surging ? 0.25 : 1) * haul;
       if (state.tension > 0.18 && state.tension < 0.80) state.fishStamina -= dt * 0.075;
     }
     if (Math.random() < dt * 14) audio.reelClick();
@@ -306,6 +673,13 @@ function updateReeling(dt) {
   state.fishPos.x = state.bobber.x + (392 - state.bobber.x) * t;
   state.fishPos.y = state.bobber.y + (540 - state.bobber.y) * t + Math.sin(state.time * 6) * 4;
   if (surging && Math.random() < dt * 9) splash(state.fishPos.x, state.fishPos.y, 7);
+  if (fish.species.danger === 'diver' && Math.random() < dt * 16) {
+    state.bubbles.push({
+      x: state.fishPos.x - 60 + rng() * 90, y: state.fishPos.y + 16,
+      r: 3 + rng() * 6, life: 0.7 + rng() * 0.6,
+    });
+    if (Math.random() < dt * 1.4) audio.bubbles();
+  }
   if (state.fishDistance <= 1.1) landFish();
 }
 
@@ -314,7 +688,8 @@ function updateReeling(dt) {
 function drawLineAndBobber() {
   const tip = rodTip(state);
   const inWater = ['waiting', 'bite', 'reeling'].includes(state.mode);
-  const target = state.mode === 'reeling' ? { x: state.fishPos.x - 58, y: state.fishPos.y - 22 }
+  const target = state.mode === 'reeling' ? { x: state.fishPos.x - 96, y: state.fishPos.y - 34 }
+    : state.mode === 'chase' || state.mode === 'brawl' || state.mode === 'soaked' ? { x: tip.x + 10, y: tip.y + 46 }
     : state.mode === 'caught' ? { x: 408, y: 452 + Math.sin(state.time * 3) * 6 }
     : state.mode === 'aim' ? { x: tip.x + 14, y: tip.y + 52 }
     : state.bobber;
@@ -322,10 +697,12 @@ function drawLineAndBobber() {
   ctx.strokeStyle = state.mode === 'reeling' && state.tension > 0.86
     ? 'rgba(255,120,90,0.95)' : 'rgba(255,248,230,0.88)';
   ctx.lineWidth = state.mode === 'reeling' ? 2.4 : 1.7;
-  ctx.beginPath();
-  ctx.moveTo(tip.x, tip.y);
-  ctx.quadraticCurveTo((tip.x + target.x) / 2, Math.max(tip.y, target.y) + sag, target.x, target.y);
-  ctx.stroke();
+  if (state.mode !== 'soaked') {
+    ctx.beginPath();
+    ctx.moveTo(tip.x, tip.y);
+    ctx.quadraticCurveTo((tip.x + target.x) / 2, Math.max(tip.y, target.y) + sag, target.x, target.y);
+    ctx.stroke();
+  }
 
   if (state.mode === 'aim') {
     // Aim ring where the cast will land, plus the lure dangling from the tip.
@@ -346,23 +723,97 @@ function drawLineAndBobber() {
     const by = (state.mode === 'reeling' ? state.fishPos.y : state.bobber.y) + dip * 0.55;
     if (state.mode !== 'reeling') {
       ctx.fillStyle = 'rgba(20,50,90,0.35)';
-      ctx.beginPath(); ctx.ellipse(bx, by + 7, 17, 5, 0, 0, Math.PI * 2); ctx.fill();
-      ctx.fillStyle = '#f4f6f8';
-      ctx.beginPath(); ctx.arc(bx, by, 10, 0, Math.PI * 2); ctx.fill();
-      ctx.fillStyle = '#e04a3a';
-      ctx.beginPath(); ctx.arc(bx, by, 10, Math.PI, Math.PI * 2); ctx.fill();
-      ctx.fillRect(bx - 2, by - 20, 4, 12);
-      ctx.fillStyle = '#ffd166';
-      ctx.beginPath(); ctx.arc(bx, by - 21, 4.5, 0, Math.PI * 2); ctx.fill();
+      ctx.beginPath(); ctx.ellipse(bx, by + 8, 18, 5.5, 0, 0, Math.PI * 2); ctx.fill();
+      ctx.strokeStyle = 'rgba(230,250,255,0.55)';
+      ctx.lineWidth = 1.6;
+      ctx.beginPath(); ctx.ellipse(bx, by + 8, 24, 7, 0, 0, Math.PI * 2); ctx.stroke();
+      const bobG = ctx.createRadialGradient(bx - 4, by - 5, 2, bx, by, 11);
+      bobG.addColorStop(0, '#ffffff');
+      bobG.addColorStop(1, '#c8d4de');
+      ctx.fillStyle = bobG;
+      ctx.beginPath(); ctx.arc(bx, by, 10.5, 0, Math.PI * 2); ctx.fill();
+      const bobR = ctx.createRadialGradient(bx - 4, by - 7, 2, bx, by, 11);
+      bobR.addColorStop(0, '#ff8a70');
+      bobR.addColorStop(1, '#c93324');
+      ctx.fillStyle = bobR;
+      ctx.beginPath(); ctx.arc(bx, by, 10.5, Math.PI, Math.PI * 2); ctx.fill();
+      ctx.fillStyle = '#8a2a1c';
+      ctx.fillRect(bx - 10.5, by - 1.4, 21, 2.8);
+      ctx.fillStyle = '#5a3a22';
+      ctx.fillRect(bx - 1.8, by - 21, 3.6, 13);
+      const tipG = ctx.createRadialGradient(bx - 1.5, by - 24, 1, bx, by - 22, 6);
+      tipG.addColorStop(0, '#fff3c8');
+      tipG.addColorStop(1, '#f2a83e');
+      ctx.fillStyle = tipG;
+      ctx.beginPath(); ctx.arc(bx, by - 22, 4.8, 0, Math.PI * 2); ctx.fill();
     }
   }
   if (state.mode === 'reeling' && state.hooked) {
     const f = state.hooked;
-    const len = 92 + Math.min(120, f.kg * 13);
-    const leap = f.surge > 0 ? Math.sin(Math.min(1, f.surge) * Math.PI) * 34 : 0;
-    drawFish(ctx, state.fishPos.x, state.fishPos.y - 8 - leap, len,
-      -0.5 + Math.sin(state.time * 9) * 0.22, f.species,
-      { flip: true, wiggle: state.time * 11 });
+    const len = 150 + Math.min(190, f.kg * 30);
+    const leap = f.surge > 0 ? Math.sin(Math.min(1, f.surge) * Math.PI) * 66 : 0;
+    // Shadow and churned foam on the surface under the leaping fish.
+    ctx.fillStyle = 'rgba(12,36,66,0.38)';
+    ctx.beginPath();
+    ctx.ellipse(state.fishPos.x, state.fishPos.y + 14, len * 0.46, 13, 0, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.fillStyle = 'rgba(240,252,255,0.5)';
+    for (let i = 0; i < 12; i++) {
+      const fx = state.fishPos.x + Math.sin(i * 12.9 + state.time * 6) * len * 0.34;
+      const fy = state.fishPos.y + 10 + Math.cos(i * 7.7) * 7;
+      ctx.beginPath();
+      ctx.ellipse(fx, fy, 9 + (i % 4) * 5, 3.2, 0, 0, Math.PI * 2);
+      ctx.fill();
+    }
+    if (f.species.danger === 'diver') {
+      // A whole person on the line, mask on, flippers kicking, bubbles flying.
+      drawDiver(ctx, state.fishPos.x + 16, state.fishPos.y + 26 - leap * 0.4, state.time,
+        { scale: 0.92, swim: true, maskUp: 0, mood: 'angry' });
+    } else {
+      drawFish(ctx, state.fishPos.x, state.fishPos.y - 8 - leap, len,
+        -0.5 + Math.sin(state.time * 9) * 0.22, f.species,
+        { flip: true, wiggle: state.time * 11 });
+    }
+  }
+  if (state.mode === 'reeling' && state.hooked && state.hooked.species.danger === 'drag') {
+    // A vast shadow and a whirlpool under the giant.
+    ctx.fillStyle = 'rgba(10,34,40,0.5)';
+    ctx.beginPath();
+    ctx.ellipse(state.fishPos.x + 30, state.fishPos.y + 34, 210, 34, 0, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.strokeStyle = 'rgba(230,250,255,0.5)';
+    for (let i = 0; i < 3; i++) {
+      ctx.lineWidth = 2.6 - i * 0.5;
+      ctx.beginPath();
+      ctx.ellipse(state.fishPos.x, state.fishPos.y + 16, 70 + i * 46, 15 + i * 8,
+        0, state.time * (1.6 - i * 0.3), state.time * (1.6 - i * 0.3) + Math.PI * 1.45);
+      ctx.stroke();
+    }
+  }
+  if (state.mode === 'chase' && state.chase) {
+    const ch = state.chase;
+    const hopY = Math.abs(Math.sin(ch.hopT)) * (ch.phase === 'lunge' ? 6 : 26);
+    ctx.fillStyle = 'rgba(30,16,8,0.35)';
+    ctx.beginPath(); ctx.ellipse(ch.x, 512, 52, 8, 0, 0, Math.PI * 2); ctx.fill();
+    drawFish(ctx, ch.x, ch.y - hopY, 128,
+      (ch.phase === 'lunge' ? -0.22 : Math.sin(ch.hopT) * 0.3), ch.fish.species,
+      { flip: true, wiggle: state.time * 16 });
+    if (ch.phase === 'telegraph') {
+      const pulse = 1 + Math.sin(state.time * 16) * 0.14;
+      ctx.save();
+      ctx.translate(ch.x - 20, ch.y - 96);
+      ctx.scale(pulse, pulse);
+      ctx.fillStyle = '#ff5a4a';
+      ctx.strokeStyle = '#7a1408';
+      ctx.lineWidth = 3;
+      ctx.beginPath(); ctx.arc(0, 0, 24, 0, Math.PI * 2); ctx.fill(); ctx.stroke();
+      ctx.fillStyle = '#ffffff';
+      ctx.font = '900 34px system-ui, sans-serif';
+      ctx.textAlign = 'center';
+      ctx.textBaseline = 'middle';
+      ctx.fillText('!', 0, 2);
+      ctx.restore();
+    }
   }
   if (state.mode === 'caught' && state.lastCatch) {
     const c = state.lastCatch;
@@ -371,14 +822,88 @@ function drawLineAndBobber() {
       Math.PI / 2 + Math.sin(state.time * 5) * 0.16, c.species,
       { wiggle: state.time * 8 });
   }
+  if (state.mode === 'brawl' && state.brawl) {
+    const b = state.brawl;
+    ctx.fillStyle = 'rgba(30,16,8,0.35)';
+    ctx.beginPath(); ctx.ellipse(b.x, 510, 58, 9, 0, 0, Math.PI * 2); ctx.fill();
+    drawDiver(ctx, b.x, b.feetY, state.time, {
+      scale: 1.02, punch: b.punch, windup: b.windup, maskUp: b.maskUp,
+      mood: b.phase === 'calm' || b.phase === 'leave' ? 'calm' : 'angry',
+      thumbsUp: b.phase === 'calm' && !b.speech.startsWith('And'),
+    });
+    if (b.phase === 'telegraph') {
+      const pulse = 1 + Math.sin(state.time * 16) * 0.14;
+      ctx.save();
+      ctx.translate(b.x - 58, b.feetY - 216);
+      ctx.scale(pulse, pulse);
+      ctx.fillStyle = '#ff5a4a';
+      ctx.strokeStyle = '#7a1408';
+      ctx.lineWidth = 3;
+      ctx.beginPath(); ctx.arc(0, 0, 24, 0, Math.PI * 2); ctx.fill(); ctx.stroke();
+      ctx.fillStyle = '#ffffff';
+      ctx.font = '900 34px system-ui, sans-serif';
+      ctx.textAlign = 'center';
+      ctx.textBaseline = 'middle';
+      ctx.fillText('!', 0, 2);
+      ctx.restore();
+    }
+    if (b.speech && (b.phase === 'calm' || b.phase === 'leave')) {
+      ctx.font = '800 19px system-ui, sans-serif';
+      const w = ctx.measureText(b.speech).width + 34;
+      const bx = Math.min(1150 - w, b.x - 30), by = b.feetY - 252;
+      ctx.fillStyle = 'rgba(255,250,238,0.97)';
+      ctx.strokeStyle = 'rgba(90,60,30,0.7)';
+      ctx.lineWidth = 2;
+      ctx.beginPath();
+      ctx.roundRect(bx, by, w, 42, 14);
+      ctx.fill(); ctx.stroke();
+      ctx.beginPath();
+      ctx.moveTo(bx + 44, by + 42);
+      ctx.lineTo(bx + 58, by + 60);
+      ctx.lineTo(bx + 72, by + 42);
+      ctx.closePath(); ctx.fill(); ctx.stroke();
+      ctx.fillStyle = '#3a2a18';
+      ctx.textAlign = 'center';
+      ctx.textBaseline = 'middle';
+      ctx.fillText(b.speech, bx + w / 2, by + 22);
+    }
+  }
+  if (state.diverFarewell) {
+    const f = state.diverFarewell;
+    drawDiver(ctx, f.x, f.y + 58, state.time,
+      { scale: 0.9, maskUp: 1, mood: 'calm', thumbsUp: true });
+    ctx.strokeStyle = 'rgba(230,250,255,0.6)';
+    ctx.lineWidth = 2.4;
+    ctx.beginPath(); ctx.ellipse(f.x, f.y + 30, 56, 13, 0, 0, Math.PI * 2); ctx.stroke();
+  }
+  for (const bb of state.bubbles) {
+    ctx.strokeStyle = 'rgba(220,246,255,0.85)';
+    ctx.lineWidth = 1.8;
+    ctx.beginPath(); ctx.arc(bb.x, bb.y, bb.r, 0, Math.PI * 2); ctx.stroke();
+    ctx.fillStyle = 'rgba(255,255,255,0.75)';
+    ctx.beginPath(); ctx.arc(bb.x - bb.r * 0.35, bb.y - bb.r * 0.35, bb.r * 0.28, 0, Math.PI * 2); ctx.fill();
+  }
   for (const r of state.rings) {
     ctx.strokeStyle = `rgba(230,250,255,${Math.max(0, r.alpha)})`;
-    ctx.lineWidth = 2.2;
+    ctx.lineWidth = 2.4;
     ctx.beginPath(); ctx.ellipse(r.x, r.y, r.r, r.r * 0.32, 0, 0, Math.PI * 2); ctx.stroke();
+    ctx.strokeStyle = `rgba(255,226,190,${Math.max(0, r.alpha * 0.45)})`;
+    ctx.lineWidth = 1.4;
+    ctx.beginPath(); ctx.ellipse(r.x, r.y + 2, r.r * 0.82, r.r * 0.26, 0, 0, Math.PI * 2); ctx.stroke();
   }
-  ctx.fillStyle = 'rgba(235,250,255,0.9)';
+  // Splash droplets: bright cores with short falling streaks.
+  ctx.lineCap = 'round';
   for (const d of state.drops) {
+    ctx.strokeStyle = 'rgba(220,246,255,0.35)';
+    ctx.lineWidth = Math.max(1, d.size * 0.4);
+    ctx.beginPath();
+    ctx.moveTo(d.x, d.y - d.size * 1.5);
+    ctx.lineTo(d.x, d.y);
+    ctx.stroke();
+    ctx.fillStyle = 'rgba(242,252,255,0.95)';
     ctx.beginPath(); ctx.arc(d.x, d.y, d.size, 0, Math.PI * 2); ctx.fill();
+    ctx.fillStyle = 'rgba(255,230,190,0.8)';
+    ctx.beginPath(); ctx.arc(d.x - d.size * 0.3, d.y - d.size * 0.3, d.size * 0.42, 0, Math.PI * 2); ctx.fill();
   }
 }
 
@@ -420,6 +945,8 @@ function pressAction() {
     hookFish();
   } else if (state.mode === 'reeling') {
     state.holding = true;
+  } else if (state.mode === 'chase' || state.mode === 'brawl') {
+    dodgeAttempt();
   } else if (state.mode === 'caught' || state.mode === 'escaped') {
     state.mode = 'aim';
     state.lastCatch = null;
@@ -435,7 +962,7 @@ function releaseAction() {
 function runButton(id) {
   audio.ensure();
   if (id.startsWith('spot:')) {
-    if (['reeling', 'bite', 'flying'].includes(state.mode)) return;
+    if (['reeling', 'bite', 'flying', 'chase', 'brawl', 'soaked'].includes(state.mode)) return;
     state.spotIndex = Number(id.slice(5));
     state.spot = SPOTS[state.spotIndex];
     if (state.mode === 'waiting') state.mode = 'aim';
@@ -445,6 +972,7 @@ function runButton(id) {
   else if (id === 'close-panel') state.panel = 'none';
   else if (id === 'sell-all' && state.basket.length) {
     state.coins += state.basketValue;
+    state.daySoldValue += state.basketValue;
     say(`Sold for $${state.basketValue}`, `Coins now ${state.coins}`, 3);
     state.basket = [];
     state.basketValue = 0;
@@ -465,7 +993,8 @@ function runButton(id) {
       say(`${next.name} equipped`, 'Rarer fish notice you now', 3);
       audio.coin();
     }
-  } else if (id === 'next-day') nextDay();
+  } else if (id === 'cut-line') cutLine();
+  else if (id === 'next-day') nextDay();
 }
 
 canvas.addEventListener('pointermove', (event) => {
@@ -493,6 +1022,7 @@ window.addEventListener('keydown', (event) => {
   else if (event.code === 'Digit1') runButton('spot:0');
   else if (event.code === 'Digit2') runButton('spot:1');
   else if (event.code === 'Digit3') runButton('spot:2');
+  else if (event.code === 'KeyX') cutLine();
   else if (event.code === 'KeyB') runButton('shop');
   else if (event.code === 'KeyL') runButton('log');
   else if (event.code === 'KeyM') {
@@ -517,6 +1047,7 @@ window.addEventListener('keyup', (event) => {
 });
 
 // Screenshot demo states freeze gameplay so the frame can be captured.
+window.EMBERLIGHT = { state, pressAction, releaseAction, cutLine, hookFish, update, startBrawl, dodgeAttempt };
 const shotName = params.get('shot');
 if (shotName) applyShot(state, shotName);
 
